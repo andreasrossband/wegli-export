@@ -3,9 +3,15 @@ name: weg.li-Export holen
 on:
   schedule:
     # weg.li erzeugt den Export montags gegen 03:05 deutscher Zeit, also
-    # 01:05 UTC im Sommer und 02:05 UTC im Winter. 02:30 UTC liegt in
-    # beiden Fällen danach.
-    - cron: "30 2 * * 1"
+    # 01:05 UTC im Sommer und 02:05 UTC im Winter. Alle Zeitpunkte liegen
+    # danach. Mehrere Läufe, weil GitHub geplante Läufe oft um Stunden
+    # verschiebt oder verwirft (besonders zur vollen/halben Stunde).
+    # Doppelte Releases entstehen nicht: "Gibt es das Release schon?"
+    # überspringt dann den Rest.
+    - cron: "17 2 * * 1"
+    - cron: "47 3 * * 1"
+    - cron: "17 6 * * 1"
+    - cron: "47 9 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -56,8 +62,24 @@ jobs:
           print(f"file={name}")
           print(f"url={neu['download']['url']}")
           print(f"created={neu['created_at']}")
+          from datetime import datetime, timezone
+          alter = datetime.now(timezone.utc) - datetime.fromisoformat(neu["created_at"])
+          print(f"alter_tage={alter.total_seconds() / 86400:.1f}")
           PY
           cat "$GITHUB_OUTPUT"
+
+      - name: Ist der Export aktuell?
+        if: github.event_name == 'schedule'
+        env:
+          ALTER: ${{ steps.pick.outputs.alter_tage }}
+          DATEI: ${{ steps.pick.outputs.file }}
+          CREATED: ${{ steps.pick.outputs.created }}
+        run: |
+          if python3 -c "import os, sys; sys.exit(0 if float(os.environ['ALTER']) > 3 else 1)"; then
+            echo "::warning::Neuester weg.li-Export ist ${ALTER} Tage alt (${DATEI}, erzeugt ${CREATED}) – weg.li hat diese Woche noch keinen neuen Export."
+          else
+            echo "Export ist ${ALTER} Tage alt – aktuell."
+          fi
 
       - name: Gibt es das Release schon?
         id: exists
