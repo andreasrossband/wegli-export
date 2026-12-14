@@ -2,8 +2,14 @@ name: Roller-Anzeigen (eigene, TBNR 101133)
 
 on:
   schedule:
-    # montags 05:00 UTC, nach dem öffentlichen Wochen-Export (export.yml)
-    - cron: "0 5 * * 1"
+    # montags nach dem öffentlichen Wochen-Export (export.yml). Mehrere
+    # Zeitpunkte, nicht zur vollen/halben Stunde, weil GitHub geplante Läufe
+    # oft um Stunden verschiebt oder verwirft. Ist das Release heute schon
+    # erneuert, überspringen die späteren Läufe den Rest.
+    - cron: "23 5 * * 1"
+    - cron: "53 7 * * 1"
+    - cron: "23 10 * * 1"
+    - cron: "53 13 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -37,18 +43,31 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p alt
+          heute=$(TZ=Europe/Berlin date +%F)
+          echo "heute=$heute" >> "$GITHUB_OUTPUT"
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release download "$TAG" -D alt -p roller-fotos.zip -p roller-meta.json
             echo "da=true" >> "$GITHUB_OUTPUT"
             ls -l alt
+            stand=$(python3 -c 'import json; print(json.load(open("alt/roller-meta.json"))["stand"])')
+            echo "Stand im Release: $stand"
+            # Geplante Läufe: heute schon erneuert -> nichts zu tun
+            if [ "$stand" = "$heute" ] && [ "${{ github.event_name }}" = "schedule" ]; then
+              echo "Release $TAG ist schon auf Stand $heute – nichts zu tun."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "skip=false" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "Release $TAG gibt es noch nicht - erster Lauf"
             echo "da=false" >> "$GITHUB_OUTPUT"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
       # Schlägt dieser Schritt fehl, bricht der Lauf ab und das Release bleibt,
       # wie es ist
       - name: Anzeigen und Fotos abrufen
+        if: steps.alt.outputs.skip == 'false'
         env:
           WEG_LI_API_KEY: ${{ secrets.WEG_LI_API_KEY }}
         run: |
@@ -59,15 +78,58 @@ jobs:
       # Erst die Fotos, dann die Liste: so verweist die Liste nie auf ein Foto,
       # das noch nicht hochgeladen ist. --latest=false, weil die README den
       # Wochen-Export über releases/latest abruft.
+      # Nicht mit --clobber: das löscht das alte Asset vor dem Hochladen, ein
+      # abgebrochener Upload ließe das Release ohne Datei zurück. Stattdessen
+      # unter Zwischennamen hochladen, erst danach das alte Asset löschen und
+      # das neue umbenennen.
       - name: Release aktualisieren
+        if: steps.alt.outputs.skip == 'false'
         run: |
           set -euo pipefail
+          tausche() {
+            local name=$1 tmp="$1.neu" alt_id neu_id
+            # Reste eines früheren abgebrochenen Laufs entfernen
+            gh release delete-asset "$TAG" "$tmp" --yes > /dev/null 2>&1 || true
+            cp "neu/$name" "$tmp"
+            gh release upload "$TAG" "$tmp"
+            ids=$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '.assets[] | "\(.name)\t\(.id)"')
+            alt_id=$(printf '%s\n' "$ids" | awk -F'\t' -v n="$name" '$1==n{print $2}')
+            neu_id=$(printf '%s\n' "$ids" | awk -F'\t' -v n="$tmp" '$1==n{print $2}')
+            [ -n "$neu_id" ] || { echo "::error::$tmp nach dem Hochladen nicht im Release"; exit 1; }
+            [ -z "$alt_id" ] || gh api -X DELETE "repos/$GH_REPO/releases/assets/$alt_id"
+            gh api -X PATCH "repos/$GH_REPO/releases/assets/$neu_id" -f name="$name" > /dev/null
+            echo "$name ersetzt"
+          }
           if [ "${{ steps.alt.outputs.da }}" = "true" ]; then
-            gh release upload "$TAG" neu/roller-fotos.zip --clobber
-            gh release upload "$TAG" neu/roller-meta.json --clobber
+            tausche roller-fotos.zip
+            tausche roller-meta.json
           else
             gh release create "$TAG" neu/roller-fotos.zip neu/roller-meta.json \
               --latest=false \
               --title "Eigene Roller-Anzeigen (TBNR 101133)" \
               --notes "Eigene weg.li-Anzeigen zu E-Rollern (TBNR 101133) mit verkleinerter Totale, wöchentlich überschrieben. roller-meta.json: Liste, roller-fotos.zip: <id>.jpg (max. 480 x 640 px, ohne EXIF)."
           fi
+
+      # Kein stiller Erfolg: Das Release muss danach genau die neu erzeugten
+      # Dateien enthalten und den heutigen Stand tragen, sonst endet der Lauf rot.
+      - name: Release prüfen
+        if: steps.alt.outputs.skip == 'false'
+        env:
+          HEUTE: ${{ steps.alt.outputs.heute }}
+        run: |
+          set -euo pipefail
+          mkdir -p pruef
+          gh release download "$TAG" -D pruef -p roller-fotos.zip -p roller-meta.json
+          for f in roller-fotos.zip roller-meta.json; do
+            cmp -s "neu/$f" "pruef/$f" || { echo "::error::$f im Release ist nicht die neu erzeugte Datei"; exit 1; }
+          done
+          python3 - <<'PY'
+          import json, os, sys, zipfile
+          meta = json.load(open("pruef/roller-meta.json", encoding="utf-8"))
+          if meta.get("stand") != os.environ["HEUTE"]:
+              sys.exit(f"::error::roller-meta.json hat Stand {meta.get('stand')}, erwartet {os.environ['HEUTE']}")
+          z = zipfile.ZipFile("pruef/roller-fotos.zip")
+          if z.testzip():
+              sys.exit("::error::roller-fotos.zip ist beschädigt")
+          print(f"Release {os.environ['TAG']}: Stand {meta['stand']}, {len(meta['items'])} Anzeigen, {len(z.namelist())} Fotos")
+          PY
