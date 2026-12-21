@@ -188,7 +188,10 @@ jobs:
           set -euo pipefail
           montag=$(TZ=Europe/Berlin python3 -c 'from datetime import date, timedelta; h = date.today(); print(h - timedelta(days=h.weekday()))')
           stand() {
-            # Während roller.yml die Dateien tauscht, fehlt die Liste kurz
+            # Während roller.yml die Dateien tauscht, fehlt die Liste kurz.
+            # Fehlen die Fotos, gilt das Release als veraltet.
+            gh release view roller --json assets --jq '.assets[].name' 2>/dev/null \
+              | grep -qx roller-fotos.zip || return 0
             gh release download roller -p roller-meta.json -O - 2>/dev/null \
               | python3 -c 'import json, sys; print(json.load(sys.stdin).get("stand", ""))' 2>/dev/null || true
           }
