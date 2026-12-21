@@ -4,9 +4,12 @@ Wöchentliche Kopie des öffentlichen Datenexports von [weg.li](https://www.weg.
 (`notices-csv-TT-MM-JJJJ-HH-MM.zip`, Spalten
 `start_date,end_date,tbnr,street,city,zip,latitude,longitude`).
 
-- Ein GitHub-Actions-Workflow (`.github/workflows/export.yml`) holt jeden Montag
-  um 02:30 UTC den neuesten Export, prüft die ZIP-Datei und legt ihn unverändert
-  als Release ab. Der Tag ist das Exportdatum (`JJJJ-MM-TT`).
+- Ein GitHub-Actions-Workflow (`.github/workflows/export.yml`) sucht von
+  Montag bis Mittwoch alle 6 Stunden nach dem neuesten Export, prüft die ZIP-Datei
+  und legt ihn unverändert als Release ab. Der Tag ist das Exportdatum
+  (`JJJJ-MM-TT`). Gibt es das Release schon, passiert nichts.
+- Danach prüft er, ob das Release `roller` von dieser Woche ist, und startet
+  andernfalls `roller.yml`.
 - Es werden nur die letzten 8 Releases behalten.
 
 Neueste Datei ohne Zugangsdaten abrufen:

@@ -2,15 +2,17 @@ name: Roller-Anzeigen (eigene, TBNR 101133)
 
 on:
   schedule:
-    # montags nach dem öffentlichen Wochen-Export (export.yml). Mehrere
-    # Zeitpunkte, nicht zur vollen/halben Stunde, weil GitHub geplante Läufe
-    # oft um Stunden verschiebt oder verwirft. Ist das Release heute schon
-    # erneuert, überspringen die späteren Läufe den Rest.
-    - cron: "23 5 * * 1"
-    - cron: "53 7 * * 1"
-    - cron: "23 10 * * 1"
-    - cron: "53 13 * * 1"
+    # Normalerweise startet export.yml (Job roller-waechter) diesen Workflow,
+    # sobald das Release nicht von dieser Woche ist. Die Zeitpunkte hier sind
+    # der Rückfall. Ist das Release diese Woche schon erneuert, überspringen
+    # sie den Rest.
+    - cron: "53 5,11,17,23 * * 1-3"
   workflow_dispatch:
+    inputs:
+      nur_wenn_veraltet:
+        description: "Überspringen, wenn das Release schon von dieser Woche ist"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -38,6 +40,9 @@ jobs:
       # Fotos und Liste des letzten Laufs holen, damit nur Neues geladen wird.
       # Gibt es das Release noch nicht, ist das der erste Lauf; jeder andere
       # Fehler beim Herunterladen macht den Lauf rot.
+      # Ist ein früherer Lauf beim Tauschen abgebrochen (altes Asset schon
+      # gelöscht, neues noch unter Zwischennamen), wird das hier zuerst
+      # repariert. Fehlt eine Datei ganz, baut der Lauf sie neu auf.
       - name: Letzten Stand holen
         id: alt
         run: |
@@ -46,14 +51,38 @@ jobs:
           heute=$(TZ=Europe/Berlin date +%F)
           echo "heute=$heute" >> "$GITHUB_OUTPUT"
           if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release download "$TAG" -D alt -p roller-fotos.zip -p roller-meta.json
             echo "da=true" >> "$GITHUB_OUTPUT"
+            ids=$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '.assets[] | "\(.name)\t\(.id)"')
+            fehlt=0
+            for name in roller-fotos.zip roller-meta.json; do
+              id=$(printf '%s\n' "$ids" | awk -F'\t' -v n="$name" '$1==n{print $2}')
+              tmp_id=$(printf '%s\n' "$ids" | awk -F'\t' -v n="$name.neu" '$1==n{print $2}')
+              if [ -z "$id" ] && [ -n "$tmp_id" ]; then
+                echo "::warning::$name fehlte, $name.neu vom abgebrochenen Lauf wird übernommen"
+                gh api -X PATCH "repos/$GH_REPO/releases/assets/$tmp_id" -f name="$name" > /dev/null
+                id=$tmp_id
+              fi
+              if [ -n "$id" ]; then
+                gh release download "$TAG" -D alt -p "$name"
+              else
+                echo "::warning::$name fehlt im Release und wird neu aufgebaut"
+                fehlt=1
+              fi
+            done
             ls -l alt
-            stand=$(python3 -c 'import json; print(json.load(open("alt/roller-meta.json"))["stand"])')
+            # Fehlt eine Datei, gilt der Stand als veraltet, damit auch ein
+            # geplanter Lauf das Release wieder vollständig macht.
+            if [ "$fehlt" = 0 ]; then
+              stand=$(python3 -c 'import json; print(json.load(open("alt/roller-meta.json"))["stand"])')
+            else
+              stand=0000-00-00
+            fi
             echo "Stand im Release: $stand"
-            # Geplante Läufe: heute schon erneuert -> nichts zu tun
-            if [ "$stand" = "$heute" ] && [ "${{ github.event_name }}" = "schedule" ]; then
-              echo "Release $TAG ist schon auf Stand $heute – nichts zu tun."
+            montag=$(TZ=Europe/Berlin python3 -c 'from datetime import date, timedelta; h = date.today(); print(h - timedelta(days=h.weekday()))')
+            # Geplante und von export.yml gestartete Läufe: diese Woche schon
+            # erneuert -> nichts zu tun. Von Hand gestartet wird immer erneuert.
+            if [[ ! "$stand" < "$montag" ]] && [[ "${{ github.event_name }}" = "schedule" || "${{ inputs.nur_wenn_veraltet }}" = "true" ]]; then
+              echo "Release $TAG ist schon von dieser Woche (Stand $stand, Montag $montag) – nichts zu tun."
               echo "skip=true" >> "$GITHUB_OUTPUT"
             else
               echo "skip=false" >> "$GITHUB_OUTPUT"
