@@ -156,6 +156,7 @@ jobs:
 
       # Vergleicht den Stand selbst statt auf "skip" zu schauen: Scheitert das
       # hier einmal, holt es der nächste Lauf nach. Die ZIP kommt dann aus dem Release.
+      # Eine Datei in älterem Format ("v") gilt als veraltet.
       - name: abgleich.json im Release "abgleich" erneuern
         env:
           TAG: ${{ steps.pick.outputs.tag }}
@@ -163,7 +164,7 @@ jobs:
         run: |
           set -euo pipefail
           stand=$(gh release download abgleich -p abgleich.json -O - 2>/dev/null \
-            | python3 -c 'import json, sys; print(json.load(sys.stdin)["stand"])' 2>/dev/null || true)
+            | python3 -c 'import json, sys; d = json.load(sys.stdin); print(d["stand"] if d["v"] == 2 else "")' 2>/dev/null || true)
           if [[ -n "$stand" && ! "$stand" < "$TAG" ]]; then
             echo "abgleich.json ist aktuell (Stand $stand)"
             exit 0
