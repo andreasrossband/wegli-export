@@ -29,6 +29,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - uses: actions/checkout@v7
+
       - name: Neuesten CSV-Export ermitteln
         id: pick
         env:
@@ -151,6 +153,46 @@ jobs:
                 echo "Lösche Release $tag"
                 gh release delete "$tag" --cleanup-tag --yes
               done
+
+      # Vergleicht den Stand selbst statt auf "skip" zu schauen: Scheitert das
+      # hier einmal, holt es der nächste Lauf nach. Die ZIP kommt dann aus dem Release.
+      - name: abgleich.json im Release "abgleich" erneuern
+        env:
+          TAG: ${{ steps.pick.outputs.tag }}
+          DATEI: ${{ steps.pick.outputs.file }}
+        run: |
+          set -euo pipefail
+          stand=$(gh release download abgleich -p abgleich.json -O - 2>/dev/null \
+            | python3 -c 'import json, sys; print(json.load(sys.stdin)["stand"])' 2>/dev/null || true)
+          if [[ -n "$stand" && ! "$stand" < "$TAG" ]]; then
+            echo "abgleich.json ist aktuell (Stand $stand)"
+            exit 0
+          fi
+          echo "abgleich.json steht auf '$stand', neu: $TAG"
+          [ -f "$DATEI" ] || gh release download "$TAG" -p "$DATEI"
+          python3 tools/abgleich.py "$DATEI" "$TAG" abgleich.json
+          ls -l abgleich.json
+          text="Meldungen im Raum München aus dem öffentlichen Datenexport von weg.li, Stand $TAG. Wird wöchentlich ersetzt."
+          if gh release view abgleich > /dev/null 2>&1; then
+            # Nicht mit --clobber (siehe roller.yml): erst unter Zwischennamen
+            # hochladen, dann das alte Asset löschen und das neue umbenennen.
+            gh release delete-asset abgleich abgleich.json.neu --yes > /dev/null 2>&1 || true
+            cp abgleich.json abgleich.json.neu
+            gh release upload abgleich abgleich.json.neu
+            ids=$(gh api "repos/$GH_REPO/releases/tags/abgleich" --jq '.assets[] | "\(.name)\t\(.id)"')
+            alt_id=$(printf '%s\n' "$ids" | awk -F'\t' '$1=="abgleich.json"{print $2}')
+            neu_id=$(printf '%s\n' "$ids" | awk -F'\t' '$1=="abgleich.json.neu"{print $2}')
+            [ -n "$neu_id" ] || { echo "::error::abgleich.json.neu nach dem Hochladen nicht im Release"; exit 1; }
+            [ -z "$alt_id" ] || gh api -X DELETE "repos/$GH_REPO/releases/assets/$alt_id"
+            gh api -X PATCH "repos/$GH_REPO/releases/assets/$neu_id" -f name=abgleich.json > /dev/null
+            gh release edit abgleich --notes "$text" --latest=false
+          else
+            # --latest=false: "releases/latest" soll weiter auf den weg.li-Export zeigen
+            gh release create abgleich abgleich.json --target "${{ github.sha }}" \
+              --title "Abgleich München" --notes "$text" --latest=false
+          fi
+          gh release download abgleich -p abgleich.json -O pruef.json
+          cmp abgleich.json pruef.json || { echo "::error::abgleich.json im Release ist nicht die neu erzeugte Datei"; exit 1; }
 
       # Zuletzt, damit das Aufräumen davon unberührt bleibt. Montag und
       # Dienstag bleibt es bei der Warnung oben, ab Mittwoch wird es rot.

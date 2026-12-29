@@ -10,6 +10,8 @@ Wöchentliche Kopie des öffentlichen Datenexports von [weg.li](https://www.weg.
   (`JJJJ-MM-TT`). Gibt es das Release schon, passiert nichts.
 - Danach prüft er, ob das Release `roller` von dieser Woche ist, und startet
   andernfalls `roller.yml`.
+- Aus dem Export erzeugt er außerdem `abgleich.json` (Raum München, kompakt) und
+  ersetzt damit das Asset im Release mit dem festen Tag `abgleich`.
 - Es werden nur die letzten 8 Releases behalten.
 
 Neueste Datei ohne Zugangsdaten abrufen:
